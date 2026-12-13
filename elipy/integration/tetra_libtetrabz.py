@@ -6,7 +6,7 @@ import math
 
 import numpy as np
 
-from .gaussian import integrate_single_q_gaussian
+from .gaussian import GaussianWeights, integrate_single_q_gaussian
 
 
 def _import_libtetrabz():
@@ -59,8 +59,8 @@ def integrate_q_chunk_libtetrabz(
     omega_cutoff: float,
     a2f_acc: np.ndarray,
     q0_strategy: str = "gaussian_fallback",
-    L_k_q0: np.ndarray | None = None,
-    L_kq_q0: np.ndarray | None = None,
+    L_k_q0: GaussianWeights | np.ndarray | None = None,
+    L_kq_q0: GaussianWeights | np.ndarray | None = None,
 ) -> tuple[float, float]:
     """Integrate Fermi-surface a2F(w) over a chunk of q-points via libtetrabz.dbldelta."""
     libtetrabz = _import_libtetrabz()

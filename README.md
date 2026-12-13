@@ -68,7 +68,7 @@ where $w^{\text{ph}}_{\mathbf{q}\nu}(\omega)$ already includes $1/N_{\mathbf{q}}
   - **$\mathbf{q} = \mathbf{0}$ Exact-Nesting Guard**: At $\mathbf{q} = \mathbf{0}$ (modulo $\mathbf{G}$), intraband terms satisfy $\epsilon_{n\mathbf{k}+\mathbf{q}} = \epsilon_{n\mathbf{k}}$, making the double-delta integral singular. Following ABINIT (`m_gstore.F90`), `elipy` intercepts $\mathbf{q} = \mathbf{0}$ via `q0_strategy="gaussian_fallback"` (default) or `"skip"`.
   - Native Numba-JIT (`tetra_backend="numba"`) supports `"fs"`, `"ew"`, and `"eew"` with optional intra-rank `prange` threading (`num_threads`). For `mode="fs"` with `tetra_opt`, `tetra_backend="libtetrabz"` can also be selected when `libtetrabz` is installed.
 - **Phonon Frequency Integration (`ph_intmeth`)**: Supports both `"gaussian"` smearing and single-delta Kawamura tetrahedron integration (`"tetra_linear"`, `"tetra_opt"`) over the $\mathbf{q}$-mesh.
-- **BLAS Matrix-Multiply Gaussian (`e_intmeth="gaussian"`)**: Precomputes pruned ($\pm 8\sigma$) electron weight matrices and evaluates sums over $(\mathbf{k}, n, m)$ via batched matrix multiplication (`DGEMM`).
+- **BLAS Matrix-Multiply Gaussian (`e_intmeth="gaussian"`)**: Evaluates pruned ($\pm 8\sigma$) electron weight matrices and the sums over $(\mathbf{k}, n, m)$ via batched matrix multiplication (`DGEMM`), streamed over blocks of $\mathbf{k}$-points. The full $(N_\mathbf{k}, N_b, N_\epsilon)$ weight tensors are cached only while they fit in `IntegrationConfig.gaussian_cache_mb` (default 1024 MiB per tensor and MPI rank); larger ones are rebuilt block by block, so memory stays bounded by the block size (~16 MiB) at a small extra cost.
 
 ## Current Scope & Limitations
 
@@ -181,6 +181,12 @@ uv run ruff check elipy tests example
 [Fedor Akhmetov](https://github.com/Radioteddy)
 
 ## Version History
+
+- **0.2.2**
+  - Gaussian engine: electron weights are streamed over $\mathbf{k}$-blocks with an optional cache (`gaussian_cache_mb`), removing the dense $(N_\mathbf{k}, N_b, N_\epsilon)$ copies and per-branch temporaries (one $\mathbf{q}$-point on an 8000-$\mathbf{k}$, 600-energy test: 40 MB peak instead of ~300 MB of temporaries on top of two 154 MB cached tensors). The DOS is also accumulated block-wise.
+  - The $\alpha^2F$ accumulation of all engines is one in-place `DGEMM` per $\mathbf{q}$-point instead of an $N_\epsilon N_{\epsilon'} N_\omega$ temporary per $(\mathbf{q}, \nu)$ (`eew` Gaussian is ~3.5x faster on the bundled example).
+  - The tetrahedron corner energies at $\mathbf{k}$ are computed once per run instead of once per $\mathbf{q}$-chunk.
+  - Corrected the author e-mail in `pyproject.toml`.
 
 - **0.2.1**
   - MPI runs now abort all ranks (`MPI_Abort`) when any rank raises, instead of leaving the other ranks blocked in the final reduction until the job's wall-time limit.

@@ -108,6 +108,7 @@ class IntegrationConfig:
     fs_smear_unit: str = "Ha"
     omega_cutoff: float = DEFAULT_OMEGA_CUTOFF
     num_threads: int | None = None
+    gaussian_cache_mb: float = 1024.0
 
     def __post_init__(self) -> None:
         if self.mode not in _VALID_MODES:
@@ -142,6 +143,8 @@ class IntegrationConfig:
             raise ValueError(f"omega_cutoff must be >= 0, got {self.omega_cutoff}")
         if self.num_threads is not None and self.num_threads < 1:
             raise ValueError(f"num_threads must be >= 1, got {self.num_threads}")
+        if self.gaussian_cache_mb < 0.0:
+            raise ValueError(f"gaussian_cache_mb must be >= 0, got {self.gaussian_cache_mb}")
 
         if self.mode == "fs" and self.normalization == "eps":
             raise ValueError("normalization='eps' is not valid for mode='fs'; use 'ef' or 'none'")

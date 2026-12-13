@@ -9,7 +9,7 @@ import numba
 import numpy as np
 from numba import njit, prange
 
-from .gaussian import integrate_single_q_gaussian
+from .gaussian import GaussianWeights, accumulate_branch_spectra, integrate_single_q_gaussian
 from .tetra_common import (
     dbldelta2_single,
     get_wlsm,
@@ -676,6 +676,22 @@ def _resolve_num_threads(num_threads: int | None) -> int:
     return int(num_threads)
 
 
+def level_eigenvalues(eigvals: np.ndarray, ik_20: np.ndarray, intmeth: str) -> np.ndarray:
+    """Project band energies onto the 4 tetrahedron corners, shape ``(ntet, nb, 4)``.
+
+    For ``tetra_opt`` this applies the 20-point Kawamura LSM matrix; for ``tetra_linear``
+    it returns the corner energies. The k-side result does not depend on q, so callers
+    should compute it once and pass it as ``ei1`` to :func:`integrate_q_chunk_tetra_numba`.
+    """
+    wlsm, npts = get_wlsm(intmeth)
+    wlsm_active = np.ascontiguousarray(wlsm[:, :npts], dtype=np.float64)
+    ik_active = np.ascontiguousarray(ik_20[:, :npts], dtype=np.int64)
+    eig = np.asarray(eigvals, dtype=np.float64)
+    return np.ascontiguousarray(
+        np.einsum("ap,tpb->tba", wlsm_active, eig[ik_active]), dtype=np.float64
+    )
+
+
 def integrate_q_chunk_tetra_numba(
     mode: str,
     intmeth: str,
@@ -693,14 +709,17 @@ def integrate_q_chunk_tetra_numba(
     omega_cutoff: float,
     a2f_acc: np.ndarray,
     q0_strategy: str = "gaussian_fallback",
-    L_k_q0: np.ndarray | None = None,
-    L_kq_q0: np.ndarray | None = None,
+    L_k_q0: GaussianWeights | np.ndarray | None = None,
+    L_kq_q0: GaussianWeights | np.ndarray | None = None,
     num_threads: int | None = None,
+    ei1: np.ndarray | None = None,
 ) -> tuple[float, float]:
-    """Integrate a chunk of q-points using native Numba Kawamura tetrahedra."""
+    """Integrate a chunk of q-points using native Numba Kawamura tetrahedra.
+
+    ``ei1`` is the q-independent output of :func:`level_eigenvalues` for ``e_eigvals_k``;
+    it is computed here when not given.
+    """
     wlsm, npts = get_wlsm(intmeth)
-    wlsm_active = np.ascontiguousarray(wlsm[:, :npts], dtype=np.float64)
-    ik_active = np.ascontiguousarray(ik_20[:, :npts], dtype=np.int64)
     ik_20_full = np.ascontiguousarray(ik_20, dtype=np.int64)
 
     n_threads = _resolve_num_threads(num_threads)
@@ -715,10 +734,8 @@ def integrate_q_chunk_tetra_numba(
         else np.array([0.0], dtype=np.float64)
     )
 
-    # Precompute leveled k energies once across the entire chunk (or even per call)
-    ei1 = np.ascontiguousarray(
-        np.einsum("ap,tpb->tba", wlsm_active, e_eigvals_k[ik_active]), dtype=np.float64
-    )
+    if ei1 is None:
+        ei1 = level_eigenvalues(e_eigvals_k, ik_20_full, intmeth)
 
     lambda_sum = 0.0
     wlog_sum = 0.0
@@ -749,10 +766,7 @@ def integrate_q_chunk_tetra_numba(
                 continue
             raise ValueError(f"Unsupported q0_strategy {q0_strategy!r}")
 
-        ekq_shifted = e_eigvals_kq[ikq_map[iq_int]]
-        ej1 = np.ascontiguousarray(
-            np.einsum("ap,tpb->tba", wlsm_active, ekq_shifted[ik_active]), dtype=np.float64
-        )
+        ej1 = level_eigenvalues(e_eigvals_kq[ikq_map[iq_int]], ik_20_full, intmeth)
 
         if n_threads > 1:
             I_q = _tet_contract_par(
@@ -763,19 +777,18 @@ def integrate_q_chunk_tetra_numba(
                 mode_id, ei1, ej1, g2_q, ik_20_full, wlsm, npts, e_arr, e1_arr
             )
 
-        nbranch = g2_q.shape[1]
-        for inu in range(nbranch):
-            if mode == "fs":
-                val = float(I_q[inu, 0, 0])
-                a2f_acc += val * w_ph[iq_int, inu, :]
+        if mode == "fs":
+            I_nu = I_q[:, 0, 0]
+            accumulate_branch_spectra(a2f_acc, I_nu, w_ph[iq_int])
+            for inu in range(I_nu.shape[0]):
                 omega = float(ph_eigvals[iq_int, inu])
                 if omega > omega_cutoff:
-                    term = 2.0 * val / omega
+                    term = 2.0 * float(I_nu[inu]) / omega
                     lambda_sum += term
                     wlog_sum += term * math.log(omega)
-            elif mode == "ew":
-                a2f_acc += I_q[inu, :, 0][:, None] * w_ph[iq_int, inu, None, :]
-            else:
-                a2f_acc += I_q[inu, :, :][:, :, None] * w_ph[iq_int, inu, None, None, :]
+        elif mode == "ew":
+            accumulate_branch_spectra(a2f_acc, I_q[:, :, 0], w_ph[iq_int])
+        else:
+            accumulate_branch_spectra(a2f_acc, I_q, w_ph[iq_int])
 
     return lambda_sum, wlog_sum

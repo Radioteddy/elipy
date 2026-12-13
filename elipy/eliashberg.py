@@ -14,7 +14,7 @@ from .bz.mesh import BZMesh
 from .config import EliashbergConfig, GridConfig
 from .constants import PH_DELTA, UNIT_TO_HA
 from .integration.gaussian import (
-    build_gaussian_matrix,
+    GaussianWeights,
     compute_dos_gaussian,
     compute_phonon_weights_gaussian,
     integrate_q_chunk_gaussian,
@@ -24,6 +24,7 @@ from .integration.tetra_numba import (
     compute_dos_tetra,
     compute_single_delta_weights,
     integrate_q_chunk_tetra_numba,
+    level_eigenvalues,
 )
 from .io.gstore import GStoreMetadata, GStoreReader
 from .io.output import write_eliashberg_netcdf
@@ -169,21 +170,25 @@ class Eliashberg:
                 (e_arr.shape[0], e1_arr.shape[0], ph_freq.shape[0]), dtype=np.float64
             )
 
+        cache_mb = ic.gaussian_cache_mb
+
+        def _weights(eig: np.ndarray, grid: np.ndarray, sigma: float) -> GaussianWeights:
+            return GaussianWeights(eig, grid, sigma, cache_mb=cache_mb)
+
+        same_bands = meta.bstart_k == meta.bstart_kq and meta.nb_k == meta.nb_kq
         L_k = L_kq = None
         L_k_q0 = L_kq_q0 = None
         if ic.e_intmeth == "gaussian":
             if mode == "fs":
                 esm = cfg.effective_fs_smear_ha
                 assert esm is not None
-                L_k = build_gaussian_matrix(meta.e_eigvals_k, np.array([0.0]), esm)
-                L_kq = build_gaussian_matrix(meta.e_eigvals_kq, np.array([0.0]), esm)
+                L_k = _weights(meta.e_eigvals_k, np.array([0.0]), esm)
+                L_kq = L_k if same_bands else _weights(meta.e_eigvals_kq, np.array([0.0]), esm)
             elif mode == "ew":
                 assert egrid_ha is not None and egrid_ha.smear_ha is not None and e_arr is not None
-                L_k = build_gaussian_matrix(meta.e_eigvals_k, e_arr, egrid_ha.smear_ha)
+                L_k = _weights(meta.e_eigvals_k, e_arr, egrid_ha.smear_ha)
                 L_kq = (
-                    L_k
-                    if (meta.bstart_k == meta.bstart_kq and meta.nb_k == meta.nb_kq)
-                    else build_gaussian_matrix(meta.e_eigvals_kq, e_arr, egrid_ha.smear_ha)
+                    L_k if same_bands else _weights(meta.e_eigvals_kq, e_arr, egrid_ha.smear_ha)
                 )
             else:
                 assert (
@@ -194,21 +199,26 @@ class Eliashberg:
                     and e_arr is not None
                     and e1_arr is not None
                 )
-                L_k = build_gaussian_matrix(meta.e_eigvals_k, e_arr, egrid_ha.smear_ha)
-                L_kq = build_gaussian_matrix(meta.e_eigvals_kq, e1_arr, e1grid_ha.smear_ha)
+                L_k = _weights(meta.e_eigvals_k, e_arr, egrid_ha.smear_ha)
+                L_kq = _weights(meta.e_eigvals_kq, e1_arr, e1grid_ha.smear_ha)
         elif ic.q0_strategy == "gaussian_fallback":
             q0_smear = cfg.effective_q0_smear_ha
             if mode == "fs":
-                L_k_q0 = build_gaussian_matrix(meta.e_eigvals_k, np.array([0.0]), q0_smear)
-                L_kq_q0 = build_gaussian_matrix(meta.e_eigvals_kq, np.array([0.0]), q0_smear)
+                L_k_q0 = _weights(meta.e_eigvals_k, np.array([0.0]), q0_smear)
+                L_kq_q0 = _weights(meta.e_eigvals_kq, np.array([0.0]), q0_smear)
             elif mode == "ew":
                 assert e_arr is not None
-                L_k_q0 = build_gaussian_matrix(meta.e_eigvals_k, e_arr, q0_smear)
-                L_kq_q0 = build_gaussian_matrix(meta.e_eigvals_kq, e_arr, q0_smear)
+                L_k_q0 = _weights(meta.e_eigvals_k, e_arr, q0_smear)
+                L_kq_q0 = _weights(meta.e_eigvals_kq, e_arr, q0_smear)
             else:
                 assert e_arr is not None and e1_arr is not None
-                L_k_q0 = build_gaussian_matrix(meta.e_eigvals_k, e_arr, q0_smear)
-                L_kq_q0 = build_gaussian_matrix(meta.e_eigvals_kq, e1_arr, q0_smear)
+                L_k_q0 = _weights(meta.e_eigvals_k, e_arr, q0_smear)
+                L_kq_q0 = _weights(meta.e_eigvals_kq, e1_arr, q0_smear)
+
+        # q-independent tetrahedron corner energies at k, computed once for all chunks
+        ei1 = None
+        if ic.e_intmeth != "gaussian" and ic.tetra_backend == "numba":
+            ei1 = level_eigenvalues(meta.e_eigvals_k, mesh.get_k_tetrahedra(), ic.e_intmeth)
 
         # 4. Round-robin q-point integration across MPI ranks
         q_indices = self.mpi.split_round_robin(meta.nq)
@@ -251,6 +261,7 @@ class Eliashberg:
                     L_k_q0=L_k_q0,
                     L_kq_q0=L_kq_q0,
                     num_threads=ic.num_threads,
+                    ei1=ei1,
                 )
             else:
                 assert mesh.ngk is not None and mesh.k_grid_to_gstore is not None

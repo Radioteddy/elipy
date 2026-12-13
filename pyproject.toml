@@ -4,13 +4,13 @@ build-backend = "hatchling.build"
 
 [project]
 name = "elipy"
-version = "0.2.1"
+version = "0.2.2"
 description = "Post-processing tool for ABINIT >= 9.8.1 aiming to calculate energy-resolved Eliashberg function"
 readme = "README.md"
 license = { text = "MIT" }
 requires-python = ">=3.10"
 authors = [
-    { name = "Fedor Akhmetov", email = "f.akhmetov@utwente.nl" },
+    { name = "Fedor Akhmetov", email = "f.o.akhmetov@gmail.com" },
 ]
 dependencies = [
     "numpy>=2.0",
