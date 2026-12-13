@@ -35,8 +35,8 @@ Starting in v0.2, `elipy` removes the ambiguous factor-of-2 prefactor from the u
 
 | `mode` | Definition | Physical Application | Default `normalization` (`"auto"`) |
 | :--- | :--- | :--- | :--- |
-| `"fs"` | $\alpha^2 F(0, 0, \omega) / N_{\text{spin}}(E_F)$ | Isotropic Migdal-Eliashberg superconductivity, $\lambda$, $\omega_{\log}$ | `"ef"` (dimensionless) |
-| `"ew"` | $\alpha^2 F(\epsilon, \epsilon, \omega) / N(\cdot)$ | Quasi-elastic / two-temperature electron-phonon coupling ($\hbar\omega \ll |\epsilon - E_F|$) | `"none"` (`Ha^-1`; `"ef"` or `"eps"` optional) |
+| `"fs"` | $\alpha^2 F(0, 0, \omega) / N_{\text{spin}}(E_F) \equiv \alpha^2 F(\omega) / N_{\text{spin}}(E_F)$ | Isotropic Migdal-Eliashberg superconductivity, $\lambda$, $\omega_{\log}$ | `"ef"` (dimensionless) |
+| `"ew"` | $\alpha^2 F(\epsilon, \epsilon, \omega) / N(\cdot) \equiv \alpha^2 F(\epsilon, \omega) / N(\cdot)$ | Quasi-elastic / two-temperature electron-phonon coupling ($\hbar\omega \ll \epsilon - E_F$) |`"none"` (`Ha^-1`; `"ef"` or `"eps"` optional)| |  |
 | `"eew"` | $\alpha^2 F(\epsilon, \epsilon', \omega) / N(\cdot)$ | Full inelastic hot-carrier & energy-resolved electron-phonon scattering | `"none"` (`Ha^-1`; `"ef"` or `"eps"` optional) |
 
 When `normalization="eps"` is selected in `"ew"` or `"eew"` mode, $\alpha^2 F$ is divided by $N_{\text{spin}}(\epsilon)$ (and safely set to $0$ where $N_{\text{spin}}(\epsilon) \le 0$).
