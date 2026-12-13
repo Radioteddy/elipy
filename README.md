@@ -95,6 +95,8 @@ uv sync --extra mpi --group dev
 uv sync --extra libtetrabz
 ```
 
+`libtetrabz` is published only as a C-extension source distribution. On Linux/macOS any system C compiler works. On Windows it needs the MSVC Build Tools, and setuptools may not find them by itself: run the command from an "x64 Native Tools Command Prompt for VS" (or after `vcvarsall.bat x64`) with `set DISTUTILS_USE_SDK=1`. The libtetrabz cross-validation tests are skipped when the package is not installed.
+
 Or install into an existing environment with `uv pip`:
 
 ```bash
@@ -180,6 +182,11 @@ uv run ruff check elipy tests example
 
 ## Version History
 
+- **0.2.1**
+  - MPI runs now abort all ranks (`MPI_Abort`) when any rank raises, instead of leaving the other ranks blocked in the final reduction until the job's wall-time limit.
+  - `num_threads` larger than Numba's thread pool (`NUMBA_NUM_THREADS`) is clamped with a warning instead of failing inside the calculation.
+  - The k+q mapping for non-diagonal `kptrlatt` / multi-shift meshes uses a periodic KD-tree (O(Nk log Nk) time, O(Nk) memory) instead of an O(Nk²)-memory brute-force search.
+  - The libtetrabz cross-validation now also covers the energy-resolved `ew`/`eew` tetrahedron kernels, the tetrahedron DOS, and the phonon q-tetrahedron weights.
 - **0.2.0**
   - Added native Numba-JIT Kawamura linear (`tetra_linear`) and improved 20-point LSM (`tetra_opt`) double-delta tetrahedron integration for `fs`, `ew`, and `eew` modes, plus optional `libtetrabz` backend for `fs` and single-delta phonon $\mathbf{q}$-tetrahedra.
   - Replaced $\mathbf{k}$-scatter MPI with round-robin $\mathbf{q}$-point parallelization, streamed per-$\mathbf{q}$ slab reads (`set_auto_mask(False)`), and `MPI.IN_PLACE` reductions; fixed multi-rank eigenvalue indexing, 1-rank crash, band offsets (`bstart`), `GSTORE` completeness checks, NumPy 2 compatibility, and `THz_Ha` unit factor.

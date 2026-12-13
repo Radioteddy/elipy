@@ -81,11 +81,18 @@ class Eliashberg:
     def compute(self) -> EliashbergResult | None:
         """Execute the calculation across MPI ranks.
 
+        With more than one rank, an exception on any rank aborts the whole job
+        (``MPI_Abort``) instead of leaving the other ranks blocked in the final reduction.
+
         Returns
         -------
         EliashbergResult or None
             Populated result on rank 0; ``None`` on non-root ranks.
         """
+        with self.mpi.abort_on_error():
+            return self._compute()
+
+    def _compute(self) -> EliashbergResult | None:
         t0 = perf_counter()
         cfg = self.config
         ic = cfg.integration

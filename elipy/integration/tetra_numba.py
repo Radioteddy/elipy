@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+import warnings
 
 import numba
 import numpy as np
@@ -659,6 +660,22 @@ def _tet_contract_par(
     return out
 
 
+def _resolve_num_threads(num_threads: int | None) -> int:
+    """Clamp the requested thread count to what Numba's thread pool allows."""
+    if num_threads is None or num_threads <= 1:
+        return 1
+    max_threads = int(numba.config.NUMBA_NUM_THREADS)
+    if num_threads > max_threads:
+        warnings.warn(
+            f"num_threads={num_threads} exceeds the {max_threads} threads available to Numba "
+            f"(NUMBA_NUM_THREADS); using {max_threads}",
+            RuntimeWarning,
+            stacklevel=3,
+        )
+        return max_threads
+    return int(num_threads)
+
+
 def integrate_q_chunk_tetra_numba(
     mode: str,
     intmeth: str,
@@ -686,8 +703,9 @@ def integrate_q_chunk_tetra_numba(
     ik_active = np.ascontiguousarray(ik_20[:, :npts], dtype=np.int64)
     ik_20_full = np.ascontiguousarray(ik_20, dtype=np.int64)
 
-    if num_threads is not None and num_threads > 1:
-        numba.set_num_threads(num_threads)
+    n_threads = _resolve_num_threads(num_threads)
+    if n_threads > 1:
+        numba.set_num_threads(n_threads)
 
     mode_id = {"fs": 0, "ew": 1, "eew": 2}[mode]
     e_arr = np.array([0.0], dtype=np.float64) if mode == "fs" else np.ascontiguousarray(e_grid)
@@ -736,9 +754,9 @@ def integrate_q_chunk_tetra_numba(
             np.einsum("ap,tpb->tba", wlsm_active, ekq_shifted[ik_active]), dtype=np.float64
         )
 
-        if num_threads is not None and num_threads > 1:
+        if n_threads > 1:
             I_q = _tet_contract_par(
-                mode_id, ei1, ej1, g2_q, ik_20_full, wlsm, npts, e_arr, e1_arr, int(num_threads)
+                mode_id, ei1, ej1, g2_q, ik_20_full, wlsm, npts, e_arr, e1_arr, n_threads
             )
         else:
             I_q = _tet_contract_seq(

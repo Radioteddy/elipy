@@ -5,6 +5,14 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+from scipy.spatial import cKDTree
+
+
+def _wrap_unit_cube(x: np.ndarray) -> np.ndarray:
+    """Map fractional coordinates into [0, 1); np.mod alone can return 1.0 for tiny negatives."""
+    out = np.mod(np.asarray(x, dtype=np.float64), 1.0)
+    out[out >= 1.0] = 0.0
+    return out
 
 
 def _is_diagonal_matrix(mat: np.ndarray) -> bool:
@@ -255,19 +263,19 @@ class BZMesh:
 
     @staticmethod
     def _build_ikq_general(kbz: np.ndarray, qbz: np.ndarray, atol: float = 1e-6) -> np.ndarray:
-        """Map k+q -> k modulo reciprocal lattice vectors for non-diagonal grids."""
+        """Map k+q -> k modulo reciprocal lattice vectors for non-diagonal grids.
+
+        Uses a periodic KD-tree on the unit cube of fractional coordinates
+        (Chebyshev distance), i.e. O(Nk log Nk) time and O(Nk) memory per q-point.
+        """
         nq = int(qbz.shape[0])
         nk = int(kbz.shape[0])
         ikq_map = np.empty((nq, nk), dtype=np.int32)
-        kbz_mod = np.mod(kbz, 1.0)
+        kbz_mod = _wrap_unit_cube(kbz)
+        tree = cKDTree(kbz_mod, boxsize=1.0)
         for iq in range(nq):
-            kq_mod = np.mod(kbz_mod + qbz[iq][None, :], 1.0)
-            # Periodic distance on [0, 1)^3
-            diff = kq_mod[:, None, :] - kbz_mod[None, :, :]
-            diff -= np.rint(diff)
-            dist = np.max(np.abs(diff), axis=2)
-            best = np.argmin(dist, axis=1)
-            min_dist = dist[np.arange(nk), best]
+            kq_mod = _wrap_unit_cube(kbz_mod + qbz[iq][None, :])
+            min_dist, best = tree.query(kq_mod, k=1, p=np.inf)
             bad = np.where(min_dist > atol)[0]
             if bad.size > 0:
                 raise ValueError(

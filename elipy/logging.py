@@ -15,7 +15,7 @@ def get_version() -> str:
     try:
         return metadata.version("elipy")
     except metadata.PackageNotFoundError:
-        return "0.2.0-dev"
+        return "unknown (not installed)"
 
 
 def log_header(mpi: MPIContext) -> None:

@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import sys
+import traceback
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import numpy as np
@@ -55,6 +59,25 @@ class MPIContext:
     def barrier(self) -> None:
         if self.size > 1:
             self.comm.Barrier()
+
+    @contextmanager
+    def abort_on_error(self) -> Iterator[None]:
+        """Abort every rank when this rank raises, so its peers cannot hang in a collective.
+
+        Only active for real multi-rank communicators. In serial runs (including pytest)
+        exceptions propagate normally.
+        """
+        if self.size == 1 or not self.is_mpi or not hasattr(self.comm, "Abort"):
+            yield
+            return
+        try:
+            yield
+        except Exception:
+            sys.stderr.write(f"elipy: unhandled exception on MPI rank {self.rank}; aborting.\n")
+            traceback.print_exc()
+            sys.stderr.flush()
+            self.comm.Abort(1)
+            raise
 
     def split_round_robin(self, total: int) -> np.ndarray:
         """Return 0-based indices assigned to this rank via round-robin partitioning."""

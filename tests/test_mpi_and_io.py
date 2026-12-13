@@ -68,6 +68,79 @@ def test_numba_threads_invariance(small_gstore_path: Path) -> None:
     assert np.allclose(res_seq.a2f, res_par.a2f, rtol=1e-12, atol=1e-13)
 
 
+def test_num_threads_above_numba_limit_is_clamped(small_gstore_path: Path) -> None:
+    import numba
+
+    cfg = EliashbergConfig(
+        integration=IntegrationConfig(
+            mode="fs", num_threads=int(numba.config.NUMBA_NUM_THREADS) + 7
+        ),
+        phgrid=GridConfig(0.0, 0.002, 15, unit="Ha", smear=5e-5),
+    )
+    with pytest.warns(RuntimeWarning, match="exceeds"):
+        res = Eliashberg(small_gstore_path, config=cfg).compute()
+    ref = Eliashberg(
+        small_gstore_path,
+        config=EliashbergConfig(
+            integration=IntegrationConfig(mode="fs"),
+            phgrid=GridConfig(0.0, 0.002, 15, unit="Ha", smear=5e-5),
+        ),
+    ).compute()
+    assert res is not None and ref is not None
+    assert np.allclose(res.a2f, ref.a2f, rtol=1e-12, atol=1e-13)
+
+
+def test_serial_exceptions_propagate(tmp_path: Path) -> None:
+    # The MPI abort guard must stay inactive in serial runs so errors reach the caller.
+    with pytest.raises(FileNotFoundError):
+        Eliashberg(tmp_path / "missing_GSTORE.nc").compute()
+
+
+def test_mpi_rank_failure_aborts_instead_of_hanging(
+    small_gstore_path: Path, tmp_path: Path
+) -> None:
+    mpiexec = shutil.which("mpiexec")
+    if mpiexec is None:
+        pytest.skip("mpiexec not found on PATH")
+    try:
+        import mpi4py  # noqa: F401
+    except ImportError:
+        pytest.skip("mpi4py not installed")
+
+    script = tmp_path / "run_fail.py"
+    script.write_text(
+        f"""
+import elipy.io.gstore as gstore
+from elipy import Eliashberg, EliashbergConfig, GridConfig
+from elipy.mpi import MPIContext
+
+_orig = gstore.GStoreReader.iter_q_chunks
+
+def _failing(self, q_indices, chunk_size=4):
+    if MPIContext().rank == 1:
+        raise OSError("simulated read failure on rank 1")
+    yield from _orig(self, q_indices, chunk_size)
+
+gstore.GStoreReader.iter_q_chunks = _failing
+cfg = EliashbergConfig(phgrid=GridConfig(0.0, 0.002, 10, unit="Ha", smear=5e-5))
+Eliashberg({str(small_gstore_path)!r}, config=cfg).compute()
+""".strip(),
+        encoding="utf-8",
+    )
+    try:
+        proc = subprocess.run(
+            [mpiexec, "-n", "2", sys.executable, str(script)],
+            capture_output=True,
+            text=True,
+            check=False,
+            timeout=120,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("MPI job hung after a single-rank exception instead of aborting")
+    assert proc.returncode != 0
+    assert "simulated read failure on rank 1" in proc.stderr
+
+
 def test_mpi_split_round_robin_size_gt_nq() -> None:
     class MockComm:
         def __init__(self, rank: int, size: int) -> None:

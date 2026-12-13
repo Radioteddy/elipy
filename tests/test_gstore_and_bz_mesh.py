@@ -77,6 +77,46 @@ def test_nondiagonal_kptrlatt_and_multishift_rejected_for_tetra(tmp_path: Path) 
         mesh2.get_k_tetrahedra()
 
 
+def test_general_ikq_map_matches_modular_map(small_gstore_path: Path) -> None:
+    # The KD-tree fallback used for non-diagonal kptrlatt / multi-shift meshes must reproduce
+    # the exact O(Nk) modular map, including points that wrap through the BZ boundary.
+    m = GStoreReader(small_gstore_path).meta
+    mesh = BZMesh.from_gstore(m.kbz, m.qbz, m.bvec, m.kptrlatt, m.shiftk)
+    general = BZMesh._build_ikq_general(m.kbz, m.qbz)
+    assert np.array_equal(general, mesh.ikq_map)
+
+    # Shifted k-mesh with coordinates given in [-0.5, 0.5) and a q-point that wraps around
+    n = 6
+    idx = np.stack(np.meshgrid(*[np.arange(n)] * 3, indexing="ij"), axis=-1).reshape(-1, 3)
+    kbz = (idx + 0.5) / n
+    kbz -= np.rint(kbz)
+    qbz = np.array([[0.0, 0.0, 0.0], [-1.0 / n, 0.5, 2.0 / n]])
+    ikq = BZMesh._build_ikq_general(kbz, qbz)
+    for iq in range(qbz.shape[0]):
+        diff = kbz + qbz[iq] - kbz[ikq[iq]]
+        assert np.allclose(diff - np.rint(diff), 0.0, atol=1e-10)
+    assert np.array_equal(ikq[0], np.arange(kbz.shape[0]))
+
+
+def test_general_ikq_map_memory_is_linear_in_nk() -> None:
+    # Regression: the fallback used to allocate an (nk, nk, 3) array per q-point
+    # (~1 GiB for nk = 16^3, ~64 GiB for 32^3).
+    import tracemalloc
+
+    n = 16
+    idx = np.stack(np.meshgrid(*[np.arange(n)] * 3, indexing="ij"), axis=-1).reshape(-1, 3)
+    kbz = (idx + 0.5) / n
+    qbz = np.array([[0.0, 0.0, 0.0], [0.25, 0.0, -0.125]])
+    tracemalloc.start()
+    try:
+        ikq = BZMesh._build_ikq_general(kbz, qbz)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert ikq.shape == (2, n**3)
+    assert peak < 64 * 2**20, f"peak traced memory {peak / 2**20:.1f} MiB"
+
+
 def test_noncommensurate_q_raises_clear_error(small_gstore_path: Path) -> None:
     m = GStoreReader(small_gstore_path).meta
     bad_qbz = m.qbz.copy()
