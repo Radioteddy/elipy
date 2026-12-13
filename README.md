@@ -68,14 +68,33 @@ where $w^{\text{ph}}_{\mathbf{q}\nu}(\omega)$ already includes $1/N_{\mathbf{q}}
   - **$\mathbf{q} = \mathbf{0}$ Exact-Nesting Guard**: At $\mathbf{q} = \mathbf{0}$ (modulo $\mathbf{G}$), intraband terms satisfy $\epsilon_{n\mathbf{k}+\mathbf{q}} = \epsilon_{n\mathbf{k}}$, making the double-delta integral singular. Following ABINIT (`m_gstore.F90`), `elipy` intercepts $\mathbf{q} = \mathbf{0}$ via `q0_strategy="gaussian_fallback"` (default) or `"skip"`.
   - Native Numba-JIT (`tetra_backend="numba"`) supports `"fs"`, `"ew"`, and `"eew"` with optional intra-rank `prange` threading (`num_threads`). For `mode="fs"` with `tetra_opt`, `tetra_backend="libtetrabz"` can also be selected when `libtetrabz` is installed.
 - **Phonon Frequency Integration (`ph_intmeth`)**: Supports both `"gaussian"` smearing and single-delta Kawamura tetrahedron integration (`"tetra_linear"`, `"tetra_opt"`) over the $\mathbf{q}$-mesh.
+- **Adaptive Gaussian (`e_intmeth="gaussian_adaptive"`)**: Same BLAS engine, but every state gets its own width $\sigma_{n\mathbf{k}}$ = `adaptive_factor` (default 1) $\times$ the standard deviation of $\epsilon_n$ over the $\mathbf{k}$-mesh cell centred at $\mathbf{k}$ (in the spirit of Yates *et al.*, *Phys. Rev. B* **75**, 195121, 2007). It is evaluated from periodic central differences along the three mesh steps, using a local quadratic model, so no band velocities are needed in `GSTORE.nc`:
+  $$\sigma_{n\mathbf{k}}^2 = a^2 \Big[\sum_i \Big(\frac{d_i^2}{12} + \frac{c_{ii}^2}{720}\Big) + \sum_{i<j} \frac{c_{ij}^2}{144}\Big],$$
+  where $d_i$, $c_{ii}$ and $c_{ij}$ are the first, second and mixed differences of $\epsilon_{n\mathbf{k}}$ per mesh step. The curvature terms keep $\sigma$ finite at band extrema and saddle points, and `adaptive_min_smear` (default $10^{-6}$ Ha) protects exactly flat bands. The DOS used for normalization is computed with the same widths. No smearing width has to be chosen, and $\mathbf{q} = \mathbf{0}$ needs no special treatment. It requires the same regular $\mathbf{k}$-mesh as the tetrahedra.
 - **BLAS Matrix-Multiply Gaussian (`e_intmeth="gaussian"`)**: Evaluates pruned ($\pm 8\sigma$) electron weight matrices and the sums over $(\mathbf{k}, n, m)$ via batched matrix multiplication (`DGEMM`), streamed over blocks of $\mathbf{k}$-points. The full $(N_\mathbf{k}, N_b, N_\epsilon)$ weight tensors are cached only while they fit in `IntegrationConfig.gaussian_cache_mb` (default 1024 MiB per tensor and MPI rank); larger ones are rebuilt block by block, so memory stays bounded by the block size (~16 MiB) at a small extra cost.
+
+### 6. Choosing `e_intmeth`: Adaptive Smearing vs. Tetrahedra
+
+`tetra_opt` remains the default. At a given $\mathbf{k}$-mesh, which is the expensive input from ABINIT, it is clearly the most accurate method. `gaussian_adaptive` replaces fixed-width smearing when a smearing method is wanted.
+
+The table compares methods on a generic anisotropic two-band tight-binding model with a skewed reciprocal lattice. The quantity is $\lambda(\epsilon) \propto \sum_{\mathbf{q}\nu} 2 I_{\mathbf{q}\nu}(\epsilon)/\omega_{\mathbf{q}\nu}$ over all 63 $\mathbf{q} \neq 0$ of a $4^3$ mesh, at 7 energies within ±30 mHa of $E_F$. The reference is `tetra_opt` on $64^3$, converged to 1% against $48^3$. Each entry is the maximum relative error over the energies:
+
+| $\mathbf{k}$-mesh | `tetra_opt` | `tetra_linear` | `gaussian_adaptive` | `gaussian`, $\sigma$ = 4 mHa |
+|---|---|---|---|---|
+| $8^3$  | 7.3% | 29% | 9.9% | 35% |
+| $12^3$ | 3.2% | 15% | 5.9% | 19% |
+| $16^3$ | 0.9% | 6.9% | 3.0% | 13% |
+| $24^3$ | 1.0% | 3.5% | 2.3% | 13% |
+| $32^3$ | 0.4% | 1.0% | 3.6% | 14% |
+
+Adaptive smearing is uniform in energy and needs no width to be tuned. A single fixed width cannot suit all energies, and $a = 1$ was the best prefactor at every mesh. Adaptive smearing does level off at a 2–4% bias, while `tetra_opt` keeps converging. Per $\mathbf{q}$-point, adaptive smearing is 8–19x faster in `fs` mode and 1–3x faster for `ew` (41 energies), with equal thread counts. End to end, with GSTORE reading and set-up included (24³ $\mathbf{k}$, 4 bands, 9 branches), it was 1.5–2.3x faster in `fs` mode and on par or slower for `ew` on 16 threads. That gain does not offset a 3–10x larger error at a fixed mesh, so it is not the default. The model is part of the test suite (`tests/test_adaptive_smearing.py`).
 
 ## Current Scope & Limitations
 
 - Spin-unpolarized calculations only (`nsppol == 1`, single `gqk_spin1` group).
 - Full-BZ `GSTORE.nc` grids only (`gstore_kzone == "bz"`, `gstore_qzone == "bz"`, `gstore_kfilter == "none"`, identity `glob2bz` maps), with explicit validation of `gstore_done_qbz_spin` and band window offsets (`bstart` / `gstore_brange_*`).
 - Tetrahedron integration requires a diagonal `kptrlatt` with `nshiftk == 1` (and a complete regular $\mathbf{q}$-mesh when `ph_intmeth` is tetrahedral).
-- Adaptive Gaussian smearing using `vk_cart_ibz` is planned for v0.3.
+- Adaptive smearing (`gaussian_adaptive`) needs a diagonal `kptrlatt` with `nshiftk == 1`, like the tetrahedra; it is available for the electron double delta only (`ph_intmeth` stays `gaussian` or tetrahedral).
 
 ## Installation (`uv`)
 
@@ -143,6 +162,15 @@ cfg_eew = EliashbergConfig(
     ph_unit="meV",
 )
 Eliashberg("example/indata/GSTORE_small.nc", config=cfg_eew, out_file="a2f_eew.nc").compute()
+
+# 4. Adaptive Gaussian smearing (no width to choose; tetra_opt stays the default)
+cfg_ad = EliashbergConfig(
+    integration=IntegrationConfig(mode="fs", e_intmeth="gaussian_adaptive", adaptive_factor=1.0),
+    ph_smear=2.0,
+    ph_npoints=400,
+    ph_unit="meV",
+)
+Eliashberg("example/indata/GSTORE_small.nc", config=cfg_ad, out_file="a2f_fs_adaptive.nc").compute()
 ```
 
 ### Executing with MPI
@@ -181,6 +209,10 @@ uv run ruff check elipy tests example
 [Fedor Akhmetov](https://github.com/Radioteddy)
 
 ## Version History
+
+- **0.2.3**
+  - New `e_intmeth="gaussian_adaptive"`: per-state widths from the band-energy variance over each $\mathbf{k}$-mesh cell (`adaptive_factor`, `adaptive_min_smear`), used for the double delta and the DOS, in all modes. It is validated against `tetra_opt` on a tight-binding model (see "Choosing `e_intmeth`"). It is not the default: `tetra_opt` is more accurate at a given mesh, and the end-to-end speed gain is modest.
+  - Tetrahedron corner energies are levelled by a threaded Numba kernel that reads through the $\mathbf{k}\to\mathbf{k+q}$ map directly, without the NumPy gather/einsum copy. This lowers the per-$\mathbf{q}$ cost of `tetra_opt` 2–3x single-threaded and up to 5x on 16 threads (24³–32³ meshes). `num_threads` now also bounds this kernel; it defaults to 1 thread, which is safe with many MPI ranks per node.
 
 - **0.2.2**
   - Gaussian engine: electron weights are streamed over $\mathbf{k}$-blocks with an optional cache (`gaussian_cache_mb`), removing the dense $(N_\mathbf{k}, N_b, N_\epsilon)$ copies and per-branch temporaries (one $\mathbf{q}$-point on an 8000-$\mathbf{k}$, 600-energy test: 40 MB peak instead of ~300 MB of temporaries on top of two 154 MB cached tensors). The DOS is also accumulated block-wise.

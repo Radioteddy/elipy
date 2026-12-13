@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "elipy"
-version = "0.2.2"
+version = "0.2.3"
 description = "Post-processing tool for ABINIT >= 9.8.1 aiming to calculate energy-resolved Eliashberg function"
 readme = "README.md"
 license = { text = "MIT" }

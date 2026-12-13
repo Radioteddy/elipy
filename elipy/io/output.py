@@ -33,10 +33,13 @@ def write_eliashberg_netcdf(
         ds.mode = mode
         ds.e_intmeth = ic.e_intmeth
         ds.ph_intmeth = ic.ph_intmeth
-        ds.tetra_backend = ic.tetra_backend if ic.e_intmeth != "gaussian" else "none"
+        ds.tetra_backend = ic.tetra_backend if ic.is_tetra else "none"
         ds.normalization = result.normalization
         ds.dos_convention = "per_spin"
-        ds.q0_strategy = ic.q0_strategy if ic.e_intmeth != "gaussian" else "none"
+        ds.q0_strategy = ic.q0_strategy if ic.is_tetra else "none"
+        if ic.e_intmeth == "gaussian_adaptive":
+            ds.adaptive_factor = float(ic.adaptive_factor)
+            ds.adaptive_min_smear = float(ic.adaptive_min_smear_ha)
         ds.omega_cutoff = float(ic.omega_cutoff)
         ds.source_file = str(meta.path)
 

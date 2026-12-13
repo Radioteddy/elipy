@@ -1,5 +1,6 @@
 """Brillouin-zone integration engines (BLAS Gaussian and Kawamura tetrahedron)."""
 
+from .adaptive import adaptive_sigma
 from .gaussian import (
     GaussianWeights,
     accumulate_branch_spectra,
@@ -21,6 +22,7 @@ from .tetra_numba import (
 __all__ = [
     "GaussianWeights",
     "accumulate_branch_spectra",
+    "adaptive_sigma",
     "build_gaussian_matrix",
     "compute_dbldelta_weights_numba",
     "compute_dos_gaussian",

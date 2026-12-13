@@ -14,15 +14,17 @@ from .constants import (
     DEFAULT_PHSMEAR,
     UNIT_TO_HA,
 )
+from .integration.adaptive import DEFAULT_ADAPTIVE_FACTOR, DEFAULT_ADAPTIVE_MIN_SMEAR
 
 Mode = Literal["fs", "ew", "eew"]
-IntMethod = Literal["gaussian", "tetra_linear", "tetra_opt"]
+IntMethod = Literal["gaussian", "gaussian_adaptive", "tetra_linear", "tetra_opt"]
 TetraBackend = Literal["numba", "libtetrabz"]
 Normalization = Literal["auto", "none", "ef", "eps"]
 Q0Strategy = Literal["gaussian_fallback", "skip"]
 
 _VALID_MODES = ("fs", "ew", "eew")
-_VALID_INTMETHS = ("gaussian", "tetra_linear", "tetra_opt")
+_VALID_INTMETHS = ("gaussian", "gaussian_adaptive", "tetra_linear", "tetra_opt")
+_VALID_PH_INTMETHS = ("gaussian", "tetra_linear", "tetra_opt")
 _VALID_BACKENDS = ("numba", "libtetrabz")
 _VALID_NORMS = ("auto", "none", "ef", "eps")
 _VALID_Q0_STRATEGIES = ("gaussian_fallback", "skip")
@@ -109,6 +111,9 @@ class IntegrationConfig:
     omega_cutoff: float = DEFAULT_OMEGA_CUTOFF
     num_threads: int | None = None
     gaussian_cache_mb: float = 1024.0
+    adaptive_factor: float = DEFAULT_ADAPTIVE_FACTOR
+    adaptive_min_smear: float | None = None
+    adaptive_min_smear_unit: str = "Ha"
 
     def __post_init__(self) -> None:
         if self.mode not in _VALID_MODES:
@@ -117,9 +122,9 @@ class IntegrationConfig:
             raise ValueError(
                 f"Invalid e_intmeth {self.e_intmeth!r}; expected one of {_VALID_INTMETHS}"
             )
-        if self.ph_intmeth not in _VALID_INTMETHS:
+        if self.ph_intmeth not in _VALID_PH_INTMETHS:
             raise ValueError(
-                f"Invalid ph_intmeth {self.ph_intmeth!r}; expected one of {_VALID_INTMETHS}"
+                f"Invalid ph_intmeth {self.ph_intmeth!r}; expected one of {_VALID_PH_INTMETHS}"
             )
         if self.tetra_backend not in _VALID_BACKENDS:
             raise ValueError(
@@ -145,6 +150,11 @@ class IntegrationConfig:
             raise ValueError(f"num_threads must be >= 1, got {self.num_threads}")
         if self.gaussian_cache_mb < 0.0:
             raise ValueError(f"gaussian_cache_mb must be >= 0, got {self.gaussian_cache_mb}")
+        if self.adaptive_factor <= 0.0:
+            raise ValueError(f"adaptive_factor must be > 0, got {self.adaptive_factor}")
+        _validate_unit(self.adaptive_min_smear_unit, "adaptive_min_smear_unit")
+        if self.adaptive_min_smear is not None and self.adaptive_min_smear <= 0.0:
+            raise ValueError(f"adaptive_min_smear must be > 0, got {self.adaptive_min_smear}")
 
         if self.mode == "fs" and self.normalization == "eps":
             raise ValueError("normalization='eps' is not valid for mode='fs'; use 'ef' or 'none'")
@@ -159,6 +169,17 @@ class IntegrationConfig:
                 raise ValueError(
                     "tetra_backend='libtetrabz' only supports e_intmeth='tetra_opt'"
                 )
+
+    @property
+    def is_tetra(self) -> bool:
+        """True when the electron double delta uses tetrahedra (q=0 needs special care)."""
+        return self.e_intmeth in ("tetra_linear", "tetra_opt")
+
+    @property
+    def adaptive_min_smear_ha(self) -> float:
+        if self.adaptive_min_smear is None:
+            return DEFAULT_ADAPTIVE_MIN_SMEAR
+        return float(self.adaptive_min_smear) * UNIT_TO_HA[self.adaptive_min_smear_unit]
 
     @property
     def effective_normalization(self) -> Literal["none", "ef", "eps"]:

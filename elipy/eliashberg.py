@@ -13,6 +13,7 @@ import numpy as np
 from .bz.mesh import BZMesh
 from .config import EliashbergConfig, GridConfig
 from .constants import PH_DELTA, UNIT_TO_HA
+from .integration.adaptive import adaptive_sigma
 from .integration.gaussian import (
     GaussianWeights,
     compute_dos_gaussian,
@@ -120,8 +121,42 @@ class Eliashberg:
 
         log_config(self.mpi, cfg, phgrid)
 
+        is_gaussian = ic.e_intmeth in ("gaussian", "gaussian_adaptive")
+
+        # Per-state adaptive widths from finite differences on the regular k-mesh
+        sig_full = sig_k = sig_kq = None
+        if ic.e_intmeth == "gaussian_adaptive":
+            if not mesh.is_regular_tetra_kmesh or mesh.ngk is None:
+                raise ValueError(
+                    "e_intmeth='gaussian_adaptive' requires a diagonal kptrlatt with nshiftk == 1"
+                )
+            assert mesh.k_grid_to_gstore is not None
+
+            def _adaptive(eig: np.ndarray) -> np.ndarray:
+                return adaptive_sigma(
+                    eig,
+                    mesh.ngk,
+                    mesh.k_grid_to_gstore,
+                    factor=ic.adaptive_factor,
+                    min_smear=ic.adaptive_min_smear_ha,
+                )
+
+            sig_full = _adaptive(meta.e_eigvals_full)
+            sig_k = _adaptive(meta.e_eigvals_k)
+            sig_kq = _adaptive(meta.e_eigvals_kq)
+
         # 1. Precompute per-spin electron DOS N_spin(E_F) and N_spin(e)
-        if ic.e_intmeth == "gaussian":
+        if ic.e_intmeth == "gaussian_adaptive":
+            assert sig_full is not None
+            dos_ef_per_spin = float(
+                compute_dos_gaussian(meta.e_eigvals_full, np.array([0.0]), sig_full)[0]
+            )
+            dos_per_spin = (
+                compute_dos_gaussian(meta.e_eigvals_full, e_arr, sig_full)
+                if e_arr is not None
+                else None
+            )
+        elif ic.e_intmeth == "gaussian":
             sigma_dos = (
                 cfg.effective_fs_smear_ha if mode == "fs" else egrid_ha.smear_ha  # type: ignore[union-attr]
             )
@@ -172,13 +207,26 @@ class Eliashberg:
 
         cache_mb = ic.gaussian_cache_mb
 
-        def _weights(eig: np.ndarray, grid: np.ndarray, sigma: float) -> GaussianWeights:
+        def _weights(
+            eig: np.ndarray, grid: np.ndarray, sigma: float | np.ndarray
+        ) -> GaussianWeights:
             return GaussianWeights(eig, grid, sigma, cache_mb=cache_mb)
 
         same_bands = meta.bstart_k == meta.bstart_kq and meta.nb_k == meta.nb_kq
         L_k = L_kq = None
         L_k_q0 = L_kq_q0 = None
-        if ic.e_intmeth == "gaussian":
+        if ic.e_intmeth == "gaussian_adaptive":
+            assert sig_k is not None and sig_kq is not None
+            e_k_grid = np.array([0.0]) if mode == "fs" else e_arr
+            e_kq_grid = np.array([0.0]) if mode == "fs" else (e1_arr if mode == "eew" else e_arr)
+            assert e_k_grid is not None and e_kq_grid is not None
+            L_k = _weights(meta.e_eigvals_k, e_k_grid, sig_k)
+            L_kq = (
+                L_k
+                if same_bands and mode != "eew"
+                else _weights(meta.e_eigvals_kq, e_kq_grid, sig_kq)
+            )
+        elif ic.e_intmeth == "gaussian":
             if mode == "fs":
                 esm = cfg.effective_fs_smear_ha
                 assert esm is not None
@@ -217,7 +265,7 @@ class Eliashberg:
 
         # q-independent tetrahedron corner energies at k, computed once for all chunks
         ei1 = None
-        if ic.e_intmeth != "gaussian" and ic.tetra_backend == "numba":
+        if ic.is_tetra and ic.tetra_backend == "numba":
             ei1 = level_eigenvalues(meta.e_eigvals_k, mesh.get_k_tetrahedra(), ic.e_intmeth)
 
         # 4. Round-robin q-point integration across MPI ranks
@@ -226,7 +274,7 @@ class Eliashberg:
         wlog_sum_local = 0.0
 
         for batch_q, g2_chunk in reader.iter_q_chunks(q_indices, chunk_size=cfg.io.q_chunk_size):
-            if ic.e_intmeth == "gaussian":
+            if is_gaussian:
                 assert L_k is not None and L_kq is not None
                 lam, wlog = integrate_q_chunk_gaussian(
                     mode=mode,

@@ -676,19 +676,57 @@ def _resolve_num_threads(num_threads: int | None) -> int:
     return int(num_threads)
 
 
-def level_eigenvalues(eigvals: np.ndarray, ik_20: np.ndarray, intmeth: str) -> np.ndarray:
+@njit(parallel=True, cache=True)
+def _level_kernel(
+    eigvals: np.ndarray, kmap: np.ndarray, ik_20: np.ndarray, wlsm: np.ndarray, npts: int
+) -> np.ndarray:
+    """out[t, b, a] = sum_p wlsm[a, p] * eigvals[kmap[ik_20[t, p]], b]."""
+    ntet = ik_20.shape[0]
+    nb = eigvals.shape[1]
+    out = np.zeros((ntet, nb, 4), dtype=np.float64)
+    for it in prange(ntet):
+        for p in range(npts):
+            ik = kmap[ik_20[it, p]]
+            w0 = wlsm[0, p]
+            w1 = wlsm[1, p]
+            w2 = wlsm[2, p]
+            w3 = wlsm[3, p]
+            for ib in range(nb):
+                e = eigvals[ik, ib]
+                out[it, ib, 0] += w0 * e
+                out[it, ib, 1] += w1 * e
+                out[it, ib, 2] += w2 * e
+                out[it, ib, 3] += w3 * e
+    return out
+
+
+def level_eigenvalues(
+    eigvals: np.ndarray,
+    ik_20: np.ndarray,
+    intmeth: str,
+    kmap: np.ndarray | None = None,
+) -> np.ndarray:
     """Project band energies onto the 4 tetrahedron corners, shape ``(ntet, nb, 4)``.
 
     For ``tetra_opt`` this applies the 20-point Kawamura LSM matrix; for ``tetra_linear``
-    it returns the corner energies. The k-side result does not depend on q, so callers
-    should compute it once and pass it as ``ei1`` to :func:`integrate_q_chunk_tetra_numba`.
+    it returns the corner energies. ``kmap`` (e.g. the k -> k+q map) is applied to the
+    stencil indices on the fly, so ``level_eigenvalues(e, ik20, m, ikq)`` equals
+    ``level_eigenvalues(e[ikq], ik20, m)`` without the gathered copy. The k-side result does
+    not depend on q, so callers should compute it once and pass it as ``ei1`` to
+    :func:`integrate_q_chunk_tetra_numba`. Runs on the current Numba thread count.
     """
     wlsm, npts = get_wlsm(intmeth)
-    wlsm_active = np.ascontiguousarray(wlsm[:, :npts], dtype=np.float64)
-    ik_active = np.ascontiguousarray(ik_20[:, :npts], dtype=np.int64)
-    eig = np.asarray(eigvals, dtype=np.float64)
-    return np.ascontiguousarray(
-        np.einsum("ap,tpb->tba", wlsm_active, eig[ik_active]), dtype=np.float64
+    eig = np.ascontiguousarray(eigvals, dtype=np.float64)
+    if kmap is None:
+        kmap_arr = np.arange(eig.shape[0], dtype=np.int64)
+    else:
+        kmap_arr = np.ascontiguousarray(kmap, dtype=np.int64)
+    return _level_kernel(
+        eig,
+        kmap_arr,
+        np.ascontiguousarray(ik_20, dtype=np.int64),
+        np.ascontiguousarray(wlsm, dtype=np.float64),
+        int(npts),
     )
 
 
@@ -723,8 +761,8 @@ def integrate_q_chunk_tetra_numba(
     ik_20_full = np.ascontiguousarray(ik_20, dtype=np.int64)
 
     n_threads = _resolve_num_threads(num_threads)
-    if n_threads > 1:
-        numba.set_num_threads(n_threads)
+    # Also bounds the prange levelling kernel (default 1 thread: safe with many MPI ranks)
+    numba.set_num_threads(n_threads)
 
     mode_id = {"fs": 0, "ew": 1, "eew": 2}[mode]
     e_arr = np.array([0.0], dtype=np.float64) if mode == "fs" else np.ascontiguousarray(e_grid)
@@ -766,7 +804,7 @@ def integrate_q_chunk_tetra_numba(
                 continue
             raise ValueError(f"Unsupported q0_strategy {q0_strategy!r}")
 
-        ej1 = level_eigenvalues(e_eigvals_kq[ikq_map[iq_int]], ik_20_full, intmeth)
+        ej1 = level_eigenvalues(e_eigvals_kq, ik_20_full, intmeth, kmap=ikq_map[iq_int])
 
         if n_threads > 1:
             I_q = _tet_contract_par(

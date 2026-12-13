@@ -65,11 +65,18 @@ def log_config(mpi: MPIContext, config: EliashbergConfig, phgrid: GridConfig) ->
         "-" * 72,
         "Calculation parameters (internal atomic units: Hartree)",
         f"  mode           {ic.mode}",
-        f"  e_intmeth      {ic.e_intmeth} (backend={ic.tetra_backend})",
+        f"  e_intmeth      {ic.e_intmeth}"
+        + (f" (backend={ic.tetra_backend})" if ic.is_tetra else ""),
         f"  ph_intmeth     {ic.ph_intmeth}",
         f"  normalization  {ic.effective_normalization} (per-spin DOS)",
-        f"  q0_strategy    {ic.q0_strategy}",
     ]
+    if ic.is_tetra:
+        lines.append(f"  q0_strategy    {ic.q0_strategy}")
+    if ic.e_intmeth == "gaussian_adaptive":
+        lines.append(
+            f"  adaptive       factor={ic.adaptive_factor:g}, "
+            f"min_smear={ic.adaptive_min_smear_ha:.3e} Ha"
+        )
     if config.egrid is not None:
         lines.append(_format_grid("e_grid", config.egrid))
     if config.effective_e1grid is not None:
