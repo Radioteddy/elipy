@@ -1,55 +1,177 @@
 # Elipy
 
-Post-processing tool for ABINIT >= 9.8.1 aiming for calculation of energy-resolved Eliashberg function
+Post-processing tool for **ABINIT** ($\ge 9.8.1$, `optdriver 7`, `eph_task 11`) `GSTORE.nc` electron-phonon coupling files to compute Fermi-surface and energy-resolved Eliashberg spectral functions $\alpha^2 F(\omega)$, $\alpha^2 F(\epsilon, \omega)$, and $\alpha^2 F(\epsilon, \epsilon', \omega)$ using `uv`, Numba, BLAS, and optional `mpi4py` / `libtetrabz`.
 
-## Description
+## Physics & Theory
 
-Since version 9.8.1 ABINIT provides easy-to-use methods within EPH package for the calculation of electron-phonon matrix elements on rectangular k- and q-point grids (optdriver 7, eph_task 11). The present package is a tool for calculation of electron-energy-resolved Eliashberg function on arbitrary electron and phonon grids. 
+### 1. Energy-Resolved Eliashberg Spectral Kernel
 
-$$
-\alpha^2 F(\epsilon,\epsilon',\omega)=\frac{1}{N_\mathbf{k}N_\mathbf{q}}\sum_{\mathbf{k}\mathbf{q}mn\nu}\left|g_{mn\nu}(\mathbf{k},\mathbf{q})\right|^2\delta(\epsilon_{\mathbf{k}n}-\epsilon)\delta(\epsilon_{\mathbf{k+q}m}-\epsilon')\delta(\omega_{\mathbf{q}\nu}-\omega)
-$$
+For a spin-unpolarized periodic crystal in Hartree atomic units, `elipy` evaluates the unnormalized electron-energy-resolved Eliashberg spectral function:
 
-The above-written definition does not include electron density of states at Fermi level. One needs to divide $\alpha^2 F$ over $N_F$ to get physically meaningful results. 
+$$\alpha^2 F(\epsilon, \epsilon', \omega) = \frac{1}{N_{\mathbf{k}} N_{\mathbf{q}}} \sum_{\mathbf{k}\mathbf{q}mn\nu} \left| g_{mn\nu}(\mathbf{k}, \mathbf{q}) \right|^2 \delta(\epsilon_{n\mathbf{k}} - \epsilon)\, \delta(\epsilon_{m\mathbf{k+q}} - \epsilon')\, \delta(\omega_{\mathbf{q}\nu} - \omega)$$
 
-Project uses mpi4py for many-core parallelization and Numba for acceleration of procedures dealing with iteration over numpy arrays.
+where:
 
-Elipy is insipired by [ElectronPhononCoupling](https://github.com/GkAntonius/ElectronPhononCoupling) and [Abipy](https://github.com/abinit/abipy) projects, and uses some of their utility functions. Apologies for code copy-pasting, it allows to keep dependency list as short as possible.  
+- $g_{mn\nu}(\mathbf{k}, \mathbf{q}) = \langle m, \mathbf{k}+\mathbf{q} | \Delta_{\mathbf{q}\nu} V_{\text{KS}} | n, \mathbf{k} \rangle$ is the electron-phonon deformation-potential matrix element (in $\text{Ha}$),
+- $\epsilon_{n\mathbf{k}}$ are Kohn-Sham electronic eigenvalues (in $\text{Ha}$) shifted so that the Fermi energy is at $\epsilon_F = 0$,
+- $\omega_{\mathbf{q}\nu}$ are phonon frequencies (in $\text{Ha}$) at wavevector $\mathbf{q}$ and branch $\nu$,
+- $N_{\mathbf{k}}$ and $N_{\mathbf{q}}$ are the numbers of $\mathbf{k}$- and $\mathbf{q}$-points in the full Brillouin zone (BZ).
 
-### Limitations
+Because $|g|^2$ has dimensions of $\text{Ha}^2$ and each Dirac delta has dimensions of $\text{Ha}^{-1}$, the unnormalized $\alpha^2 F(\epsilon, \epsilon', \omega)$ has units of $\text{Ha}^{-1}$.
 
-* only Gaussian smearing summation for delta functions
-* no account for spin of electron states
+### 2. Per-Spin Electronic DOS & Spin-Factor Convention
 
-## Getting Started
+The **per-spin** electronic density of states (DOS) is computed over all bands stored in `eigenvalues`:
 
-### Dependencies
+$$N_{\text{spin}}(\epsilon) = \frac{1}{N_{\mathbf{k}}} \sum_{\mathbf{k}n} \delta(\epsilon_{n\mathbf{k}} - \epsilon)$$
 
-* Numpy
-* Scipy
-* netCDF4
-* Numba
-* mpi4py
+with units of $\text{states} / \text{Ha} / \text{spin} / \text{unit cell}$. In spin-unpolarized systems, the total DOS is $N_{\text{tot}}(\epsilon) = 2 N_{\text{spin}}(\epsilon)$, so dividing the unnormalized $\alpha^2 F$ by $N_{\text{spin}}(E_F)$ is identical to $\frac{2}{N_{\text{tot}}(E_F)} \alpha^2 F$:
 
-The actual versions of required packages are stored in pyproject.toml file.
+$$\alpha^2 F_{\text{norm}}(\omega) = \frac{\alpha^2 F(0, 0, \omega)}{N_{\text{spin}}(E_F)} = \frac{2}{N_{\text{tot}}(E_F)} \alpha^2 F(0, 0, \omega)$$
 
-### Installation
+Starting in v0.2, `elipy` removes the ambiguous factor-of-2 prefactor from the unnormalized function (`normalization="none"`) and explicitly exposes the per-spin DOS (`dos_per_spin` and `dos_ef_per_spin`) alongside selectable normalizations.
 
-```
-pip install elipy
-```
-ALternatively, one can build code with [Poetry](https://python-poetry.org) package manager:
+### 3. Operating Modes & Normalization
 
-```
+| `mode` | Definition | Physical Application | Default `normalization` (`"auto"`) |
+| :--- | :--- | :--- | :--- |
+| `"fs"` | $\alpha^2 F(0, 0, \omega) / N_{\text{spin}}(E_F)$ | Isotropic Migdal-Eliashberg superconductivity, $\lambda$, $\omega_{\log}$ | `"ef"` (dimensionless) |
+| `"ew"` | $\alpha^2 F(\epsilon, \epsilon, \omega) / N(\cdot)$ | Quasi-elastic / two-temperature electron-phonon coupling ($\hbar\omega \ll |\epsilon - E_F|$) | `"none"` (`Ha^-1`; `"ef"` or `"eps"` optional) |
+| `"eew"` | $\alpha^2 F(\epsilon, \epsilon', \omega) / N(\cdot)$ | Full inelastic hot-carrier & energy-resolved electron-phonon scattering | `"none"` (`Ha^-1`; `"ef"` or `"eps"` optional) |
+
+When `normalization="eps"` is selected in `"ew"` or `"eew"` mode, $\alpha^2 F$ is divided by $N_{\text{spin}}(\epsilon)$ (and safely set to $0$ where $N_{\text{spin}}(\epsilon) \le 0$).
+
+### 4. Isotropic Coupling $\lambda$ and $\omega_{\log}$ (`mode="fs"`)
+
+Defining the mode-resolved Fermi-surface coupling kernel
+
+$$I_{\mathbf{q}\nu} = \frac{1}{N_{\mathbf{k}}} \sum_{\mathbf{k}mn} \left| g_{mn\nu}(\mathbf{k}, \mathbf{q}) \right|^2 \delta(\epsilon_{n\mathbf{k}})\, \delta(\epsilon_{m\mathbf{k+q}}), \qquad \gamma_{\mathbf{q}\nu} = 2\pi \omega_{\mathbf{q}\nu} I_{\mathbf{q}\nu}$$
+
+the Fermi-surface Eliashberg function is $\alpha^2 F(\omega) = \frac{1}{N_{\text{spin}}(E_F) N_{\mathbf{q}}} \sum_{\mathbf{q}\nu} I_{\mathbf{q}\nu}\, \delta(\omega_{\mathbf{q}\nu} - \omega)$. To avoid $1/\omega$ singularities near $\omega = 0$ and spurious Gaussian tail leakage into $\omega \le 0$, `elipy` computes $\lambda$ and $\omega_{\log}$ directly from exact per-mode sums above an acoustic frequency cutoff $\omega_{\text{cut}}$:
+
+$$\lambda = 2 \int_0^\infty \frac{\alpha^2 F(\omega)}{\omega}\, d\omega = \frac{1}{N_{\text{spin}}(E_F) N_{\mathbf{q}}} \sum_{\mathbf{q}\nu:\, \omega_{\mathbf{q}\nu} > \omega_{\text{cut}}} \frac{2 I_{\mathbf{q}\nu}}{\omega_{\mathbf{q}\nu}}$$
+
+$$\omega_{\log} = \exp\!\left(\frac{2}{\lambda} \int_0^\infty \frac{\alpha^2 F(\omega)}{\omega} \ln\omega\, d\omega\right) = \exp\!\left(\frac{1}{\lambda N_{\text{spin}}(E_F) N_{\mathbf{q}}} \sum_{\mathbf{q}\nu:\, \omega_{\mathbf{q}\nu} > \omega_{\text{cut}}} \frac{2 I_{\mathbf{q}\nu} \ln\omega_{\mathbf{q}\nu}}{\omega_{\mathbf{q}\nu}}\right)$$
+
+### 5. Brillouin-Zone Integration Methods
+
+The unnormalized spectral function factorizes naturally over phonon wavevectors:
+
+$$\alpha^2 F(\epsilon, \epsilon', \omega) = \sum_{\mathbf{q}\nu} w^{\text{ph}}_{\mathbf{q}\nu}(\omega)\, I_{\mathbf{q}\nu}(\epsilon, \epsilon')$$
+
+where $w^{\text{ph}}_{\mathbf{q}\nu}(\omega)$ already includes $1/N_{\mathbf{q}}$ and $I_{\mathbf{q}\nu}(\epsilon, \epsilon')$ includes $1/N_{\mathbf{k}}$. This enables embarrassingly parallel round-robin distribution of $\mathbf{q}$-points across MPI ranks with streamed per-$\mathbf{q}$ slab reads from `GSTORE.nc`.
+
+- **Kawamura Double-Delta Tetrahedron (`e_intmeth="tetra_opt"` [default] or `"tetra_linear"`)**:
+  - Subdivides each reciprocal-space subcell along its shortest main diagonal into 6 tetrahedra.
+  - For `tetra_opt`, applies Kawamura, Gohda, and Tsuneyuki's 3rd-order polynomial least-squares leveling ($4 \times 20$ stencil matrix $\mathbf{P}$, *Phys. Rev. B* **89**, 094515, 2014) to eliminate systematic convexity/concavity errors while preserving analytical integrability.
+  - Evaluates the double-delta integral via two-step geometric slicing: cutting iso-energy triangles $\epsilon_{n\mathbf{k}} = \epsilon$ inside each tetrahedron, then integrating $\delta(\epsilon_{m\mathbf{k+q}} - \epsilon')$ along the intersection line segments on each triangle, using symmetric half-weighting when an entire triangle edge lies on $\epsilon' = 0$ across a shared tetrahedron face.
+  - **$\mathbf{q} = \mathbf{0}$ Exact-Nesting Guard**: At $\mathbf{q} = \mathbf{0}$ (modulo $\mathbf{G}$), intraband terms satisfy $\epsilon_{n\mathbf{k}+\mathbf{q}} = \epsilon_{n\mathbf{k}}$, making the double-delta integral singular. Following ABINIT (`m_gstore.F90`), `elipy` intercepts $\mathbf{q} = \mathbf{0}$ via `q0_strategy="gaussian_fallback"` (default) or `"skip"`.
+  - Native Numba-JIT (`tetra_backend="numba"`) supports `"fs"`, `"ew"`, and `"eew"` with optional intra-rank `prange` threading (`num_threads`). For `mode="fs"` with `tetra_opt`, `tetra_backend="libtetrabz"` can also be selected when `libtetrabz` is installed.
+- **Phonon Frequency Integration (`ph_intmeth`)**: Supports both `"gaussian"` smearing and single-delta Kawamura tetrahedron integration (`"tetra_linear"`, `"tetra_opt"`) over the $\mathbf{q}$-mesh.
+- **BLAS Matrix-Multiply Gaussian (`e_intmeth="gaussian"`)**: Precomputes pruned ($\pm 8\sigma$) electron weight matrices and evaluates sums over $(\mathbf{k}, n, m)$ via batched matrix multiplication (`DGEMM`).
+
+## Current Scope & Limitations
+
+- Spin-unpolarized calculations only (`nsppol == 1`, single `gqk_spin1` group).
+- Full-BZ `GSTORE.nc` grids only (`gstore_kzone == "bz"`, `gstore_qzone == "bz"`, `gstore_kfilter == "none"`, identity `glob2bz` maps), with explicit validation of `gstore_done_qbz_spin` and band window offsets (`bstart` / `gstore_brange_*`).
+- Tetrahedron integration requires a diagonal `kptrlatt` with `nshiftk == 1` (and a complete regular $\mathbf{q}$-mesh when `ph_intmeth` is tetrahedral).
+- Adaptive Gaussian smearing using `vk_cart_ibz` is planned for v0.3.
+
+## Installation (`uv`)
+
+`elipy` uses [`uv`](https://docs.astral.sh/uv/) for project and environment management (Python $\ge 3.10$):
+
+```bash
 git clone https://github.com/Radioteddy/elipy.git
 cd elipy
-poetry install
-```
-### Executing program
 
-* Use mpirun, mpiexec, srun,... for program execution
+# Core installation
+uv sync
+
+# With MPI support (mpi4py) and dev tools
+uv sync --extra mpi --group dev
+
+# Optional libtetrabz runtime backend (requires a C compiler)
+uv sync --extra libtetrabz
 ```
-mpiexec -n X python filename.py > out 2> err
+
+Or install into an existing environment with `uv pip`:
+
+```bash
+uv pip install elipy
+uv pip install "elipy[mpi]"
+```
+
+## Quick Start (v0.2 API)
+
+```python
+from elipy import Eliashberg, EliashbergConfig, GridConfig, IntegrationConfig
+
+# 1. Fermi-surface a2F(w), lambda, and omega_log via Kawamura optimized tetrahedra
+cfg_fs = EliashbergConfig(
+    integration=IntegrationConfig(
+        mode="fs",
+        e_intmeth="tetra_opt",
+        ph_intmeth="gaussian",
+        normalization="ef",
+    ),
+    ph_smear=2.0,
+    ph_npoints=400,
+    ph_unit="meV",
+)
+res = Eliashberg("example/indata/GSTORE_small.nc", config=cfg_fs, out_file="a2f_fs.nc").compute()
+
+# 2. Diagonal energy-resolved a2F(e, w)
+cfg_ew = EliashbergConfig(
+    integration=IntegrationConfig(mode="ew", e_intmeth="tetra_opt", normalization="none"),
+    egrid=GridConfig(-0.4, 0.4, 200, unit="Ha"),
+    ph_smear=2.0,
+    ph_npoints=400,
+    ph_unit="meV",
+)
+Eliashberg("example/indata/GSTORE_small.nc", config=cfg_ew, out_file="a2f_ew.nc").compute()
+
+# 3. Full energy-resolved a2F(e, e', w)
+cfg_eew = EliashbergConfig(
+    integration=IntegrationConfig(mode="eew", e_intmeth="tetra_opt", normalization="none"),
+    egrid=GridConfig(-0.4, 0.4, 100, unit="Ha"),
+    e1grid=GridConfig(-0.4, 0.4, 100, unit="Ha"),
+    ph_smear=2.0,
+    ph_npoints=400,
+    ph_unit="meV",
+)
+Eliashberg("example/indata/GSTORE_small.nc", config=cfg_eew, out_file="a2f_eew.nc").compute()
+```
+
+### Executing with MPI
+
+```bash
+mpiexec -n 4 uv run python example/epc.py
+```
+
+## Output NetCDF4 Schema
+
+All output variables are stored in Hartree atomic units (`Ha`) unless dimensionless:
+
+| Variable | Dimensions | Description |
+| :--- | :--- | :--- |
+| `fermi_energy` | scalar | Electronic Fermi level $E_F$ (`Ha`) |
+| `dos_ef_per_spin` | scalar | Per-spin DOS at Fermi level $N_{\text{spin}}(E_F)$ (`states / Ha / spin / cell`) |
+| `frequency` | `(n_omega,)` | Phonon frequency grid $\omega$ (`Ha`) |
+| `energy` | `(n_eps,)` | Electron energy grid $\epsilon$ relative to $E_F$ (`ew`, `eew`) |
+| `energy_pr` | `(n_eps_pr,)` | Final electron energy grid $\epsilon'$ relative to $E_F$ (`eew`) |
+| `dos_per_spin` | `(n_eps,)` | Per-spin DOS $N_{\text{spin}}(\epsilon)$ (`ew`, `eew`) |
+| `a2f` | `(n_omega,)` / `(n_eps, n_omega)` / `(n_eps, n_eps_pr, n_omega)` | Eliashberg function (`dimensionless` if normalized, `Ha^-1` if `"none"`) |
+| `lambda_iso` | scalar | Exact per-mode isotropic coupling $\lambda$ (`fs`) |
+| `omega_log` | scalar | Exact per-mode logarithmic average frequency $\omega_{\log}$ (`Ha`, `fs`) |
+
+Global attributes record `elipy_version`, `mode`, `e_intmeth`, `ph_intmeth`, `tetra_backend`, `normalization`, `dos_convention="per_spin"`, `q0_strategy`, `omega_cutoff`, and `source_file`.
+
+## Testing & Linting
+
+```bash
+uv run pytest -v
+uv run ruff check elipy tests example
 ```
 
 ## Authors
@@ -58,17 +180,32 @@ mpiexec -n X python filename.py > out 2> err
 
 ## Version History
 
-* 0.1.8
-    * collective communication for matrix elements replaced by p2p one
-* 0.1.7
-    * electron and phonon eigenvalues are taken from GSTORE
-* 0.1.6
-    * minor bugfixes and improvements
-* 0.1.5
-    * Working Release
-* 0.1.0
-    * Initial Release
+- **0.2.0**
+  - Added native Numba-JIT Kawamura linear (`tetra_linear`) and improved 20-point LSM (`tetra_opt`) double-delta tetrahedron integration for `fs`, `ew`, and `eew` modes, plus optional `libtetrabz` backend for `fs` and single-delta phonon $\mathbf{q}$-tetrahedra.
+  - Replaced $\mathbf{k}$-scatter MPI with round-robin $\mathbf{q}$-point parallelization, streamed per-$\mathbf{q}$ slab reads (`set_auto_mask(False)`), and `MPI.IN_PLACE` reductions; fixed multi-rank eigenvalue indexing, 1-rank crash, band offsets (`bstart`), `GSTORE` completeness checks, NumPy 2 compatibility, and `THz_Ha` unit factor.
+  - Rebuilt Gaussian engine around BLAS `DGEMM`; added explicit per-spin DOS normalization and exact per-mode $\lambda$ and $\omega_{\log}$; migrated to `uv` and clean MIT-licensed implementations.
+- **0.1.8**
+  - Collective communication for matrix elements replaced by p2p one.
+- **0.1.7**
+  - Electron and phonon eigenvalues are taken from GSTORE.
+- **0.1.6**
+  - Minor bugfixes and improvements.
+- **0.1.5**
+  - Working release.
+- **0.1.0**
+  - Initial release.
 
-## Acknowledgments
-* [ElectronPhononCoupling](https://github.com/GkAntonius/ElectronPhononCoupling)
-* [Abipy](https://github.com/abinit/abipy)
+## Attribution & References
+
+`elipy` builds on conventions, algorithms, and inspiration from the electronic-structure community:
+
+- **ABINIT** (`src/78_eph`, `m_gstore.F90`): X. Gonze *et al.*, *Comput. Phys. Commun.* **248**, 107042 (2020), [github.com/abinit/abinit](https://github.com/abinit/abinit).
+- **Kawamura Improved Tetrahedron Method & `libtetrabz`**: M. Kawamura, Y. Gohda, and S. Tsuneyuki, *"Improved tetrahedron method for the Brillouin-zone integration applicable to response functions"*, *Phys. Rev. B* **89**, 094515 (2014); [github.com/mitsuaki1987/libtetrabz](https://github.com/mitsuaki1987/libtetrabz) (MIT License).
+- **Energy-Resolved Eliashberg Formalism (Two-Temperature / Hot-Electron Relaxation)**: P. B. Allen, *Phys. Rev. Lett.* **59**, 1460 (1987); Z. Lin, L. V. Zhigilei, and V. Celli, *Phys. Rev. B* **77**, 075133 (2008).
+- **AbiPy**: M. Giantomassi *et al.*, [github.com/abinit/abipy](https://github.com/abinit/abipy) — inspired k-point and `GSTORE` handling conventions (reimplemented cleanly in v0.2).
+- **ElectronPhononCoupling**: G. Antonius, [github.com/GkAntonius/ElectronPhononCoupling](https://github.com/GkAntonius/ElectronPhononCoupling) — inspired early MPI workflow design (reimplemented cleanly in v0.2).
+- **AI-Assisted Engineering**: The v0.2.0 architecture, bug fixes, Kawamura tetrahedron implementation, and test suite were made possible only due to heavy usage of **Gemini Neon** and **Claude Opus 5.5**.
+
+## License
+
+MIT License — see [LICENSE.txt](LICENSE.txt).

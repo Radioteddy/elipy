@@ -1,0 +1,38 @@
+cff-version: 1.2.0
+title: "elipy: Energy-resolved Eliashberg spectral function post-processing for ABINIT"
+message: "If you use elipy in your research, please cite this software alongside ABINIT and the improved tetrahedron method."
+type: software
+authors:
+  - family-names: Akhmetov
+    given-names: Fedor
+    email: f.o.akhmetov@gmail.com
+repository-code: "https://github.com/Radioteddy/elipy"
+license: MIT
+version: 0.2.0
+references:
+  - type: article
+    title: "Improved tetrahedron method for the Brillouin-zone integration applicable to response functions"
+    authors:
+      - family-names: Kawamura
+        given-names: Mitsuaki
+      - family-names: Gohda
+        given-names: Yoshihiro
+      - family-names: Tsuneyuki
+        given-names: Shinji
+    journal: "Physical Review B"
+    volume: 89
+    issue: 9
+    pages: "094515"
+    year: 2014
+    doi: 10.1103/PhysRevB.89.094515
+  - type: article
+    title: "The Abinit project: Impact, environment and recent developments"
+    authors:
+      - family-names: Gonze
+        given-names: Xavier
+      - name: "et al."
+    journal: "Computer Physics Communications"
+    volume: 248
+    pages: "107042"
+    year: 2020
+    doi: 10.1016/j.cpc.2019.107042

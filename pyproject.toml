@@ -1,21 +1,43 @@
-[tool.poetry]
-name = "elipy"
-version = "0.1.8"
-description = "Post-processing tool for Abinit >= 9.8.1 aiming to calculate energy-resolved Eliashberg function"
-authors = ["Fedor Akhmetov <f.akhmetov@utwente.nl>"]
-readme = "README.md"
-license = "MIT"
-packages = [{include = "elipy"}]
-
-[tool.poetry.dependencies]
-python = "^3.10"
-numpy = "^1.23.5"
-scipy = "^1.9.3"
-numba = "^0.56.4"
-netCDF4 = "^1.5.7"
-mpi4py = "^3.1.4"
-
-
 [build-system]
-requires = ["poetry-core"]
-build-backend = "poetry.core.masonry.api"
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "elipy"
+version = "0.2.0"
+description = "Post-processing tool for ABINIT >= 9.8.1 aiming to calculate energy-resolved Eliashberg function"
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.10"
+authors = [
+    { name = "Fedor Akhmetov", email = "f.akhmetov@utwente.nl" },
+]
+dependencies = [
+    "numpy>=2.0",
+    "scipy>=1.11",
+    "numba>=0.60",
+    "netCDF4>=1.6",
+]
+
+[project.optional-dependencies]
+mpi = ["mpi4py>=3.1"]
+libtetrabz = ["libtetrabz"]
+
+[dependency-groups]
+dev = [
+    "pytest>=8.0",
+    "ruff>=0.6",
+]
+
+[tool.hatch.build.targets.wheel]
+packages = ["elipy"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
